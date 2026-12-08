@@ -106,6 +106,11 @@ class Settings(BaseSettings):
     mail_from_name: str = "BlackBridge"
     public_base_url: str = "https://blackbridge-credit-repair.onrender.com"
 
+    # Model that reads uploaded replies to dispute letters (it only suggests an outcome).
+    reply_reader_model: str = "claude-sonnet-5"
+    # Automatic follow-up emails about dispute letters (only send when email is set up).
+    reminders_enabled: bool = True
+
     platform_admin_email: str = "you@example.com"
     platform_admin_password: str = "change-me"
 
