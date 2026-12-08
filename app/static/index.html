@@ -373,6 +373,7 @@ function logout(){
   state.activeReport = null;
   adminAnalytics = null; adminAnalyticsError = null;
   staffClients = null; staffClientsError = null; staffClientsLoading = false;
+  lr.staffDue = null; lr.staffDueError = null; lr.staffDueLoading = false; lr.staffOrgId = null; lr.staffOrgs = null; lr.open = {}; lr.staffReplies = {};
   staffSelectedClientId = null; staffSelectedClientReports = null; staffSelectedClientError = null;
   chatOpen = false; chatMessages = []; chatHistory = [];
   adminOffers = null; adminOffersError = null; adminOffersLoading = false;
@@ -442,7 +443,7 @@ function loadReportsList(){
 }
 
 function loadReportDetail(reportId){
-  var bundle = { summary: null, progress: null, violations: [], tradelines: [], letters: [], recSummary: null, recommendations: [], litigation: [], idt: null };
+  var bundle = { summary: null, progress: null, violations: [], tradelines: [], letters: [], replies: {}, mailings: {}, recSummary: null, recommendations: [], litigation: [], idt: null };
   return api("/reports/" + reportId + "/summary").then(function(s){
     bundle.summary = s;
     var calls = [
@@ -453,6 +454,8 @@ function loadReportDetail(reportId){
       calls.push(api("/reports/" + reportId + "/violations").then(function(v){ bundle.violations = v; }).catch(function(){}));
       calls.push(api("/reports/" + reportId + "/tradelines").then(function(t){ bundle.tradelines = t; }).catch(function(){}));
       calls.push(api("/reports/" + reportId + "/letters").then(function(l){ bundle.letters = l; }).catch(function(){}));
+      calls.push(api("/letter-responses/report/" + reportId).then(function(r){ bundle.replies = r; }).catch(function(){}));
+      calls.push(api("/letter-mailings/report/" + reportId).then(function(m){ bundle.mailings = m; }).catch(function(){}));
       calls.push(api("/reports/" + reportId + "/recommendations").then(function(r){ bundle.recommendations = r; }).catch(function(){}));
       calls.push(api("/reports/" + reportId + "/letters/idtheft/status").then(function(i){ bundle.idt = i; }).catch(function(){}));
       calls.push(api("/reports/" + reportId + "/letters/litigation-candidates").then(function(l){ bundle.litigation = l; }).catch(function(){}));
@@ -1181,6 +1184,7 @@ function render(){
   bldAfterRender(app);
   pwrAfterRender(app);
   rcpAfterRender();
+  lrAfterRender(app);
 
   if (chatOpen){
     var chatBody = document.getElementById("chatBody");
@@ -1633,6 +1637,16 @@ function renderLetterCard(l, reportId){
   var outcomeBadge = l.outcome_status
     ? '<span class="badge ' + (l.outcome_status === "deleted" || l.outcome_status === "updated" ? "low" : l.outcome_status === "verified" ? "high" : "medium") + '">' + esc(l.outcome_status) + '</span>'
     : '<span class="badge unpaid">awaiting outcome</span>';
+  var waitNote = "";
+  if (!l.outcome_status && String(l.id).indexOf("secondary-") !== 0){
+    var mail = ((state.activeReport && state.activeReport.mailings) || {})[l.id];
+    var dw = mail ? lmDaysSince(mail.mailed_on) : 0;
+    if (dw >= 45){
+      waitNote = '<div class="banner error" style="margin:8px 0 0;">It has been ' + dw + ' days since this letter was mailed. If nothing came back, record “No response (45+ days)”. If something did arrive, add it below.</div>';
+    } else if (dw >= 30){
+      waitNote = '<div class="banner warn" style="margin:8px 0 0;">It has been ' + dw + ' days since this letter was mailed. A reply is due about now. Check your mail or the bureau’s online account.</div>';
+    }
+  }
 
   var movButton = "";
   if (l.outcome_status === "verified" && (l.letter_type === "fcra_611" || l.letter_type === "fcra_623_direct")){
@@ -1645,7 +1659,10 @@ function renderLetterCard(l, reportId){
       '<div><strong>' + esc(l.letter_type) + '</strong><div class="muted">To: ' + esc(l.recipient) + ' · ' + fmtDate(l.generated_at) + '</div></div>' +
       outcomeBadge +
     '</div>' +
+    waitNote +
     '<details style="margin-top:8px;"><summary class="muted">View letter text</summary><pre>' + esc(l.body_text) + '</pre></details>' +
+    lmRenderMailing(l) +
+    lrRenderReplies(l, reportId) +
     '<div class="divider"></div>' +
     '<form class="outcome-form row-wrap" data-letter="' + esc(reportId) + '|' + esc(l.id) + '">' +
       '<select class="outcome-status">' +
@@ -1910,12 +1927,23 @@ function doStaffMarkFiled(clientId, reportId, company, number){
 function loadStaffClients(){
   if (staffClientsLoading) return;
   staffClientsLoading = true;
-  api("/staff/clients").then(function(list){
+  api("/staff/clients" + (lr.staffOrgId ? "?org_id=" + encodeURIComponent(lr.staffOrgId) : "")).then(function(list){
     staffClientsLoading = false;
     staffClients = list;
     render();
   }).catch(function(e){
     staffClientsLoading = false;
+    if (!lr.staffOrgId && /org_id/.test(e.message || "")){
+      // The owner login belongs to no single organization, so pick one to show.
+      api("/license/admin/organizations").then(function(list){
+        lr.staffOrgs = list || [];
+        var pick = lr.staffOrgs.filter(function(o){ return o.is_platform; })[0] || lr.staffOrgs[0];
+        if (!pick){ staffClientsError = "No organizations exist yet."; render(); return; }
+        lr.staffOrgId = pick.id; lr.staffDue = null; lr.staffDueError = null;
+        loadStaffClients();
+      }).catch(function(e2){ staffClientsError = e2.message; render(); });
+      return;
+    }
     staffClientsError = e.message;
     render();
   });
@@ -2116,7 +2144,7 @@ function renderPartnerOffersAdminCard(){
 }
 
 function renderAdminView(){
-  var html = renderMyLicenseCard() + renderChecklistCard() + renderBusinessSettingsCard() + renderTeamCard() + renderLicensingCard() + renderBuilderWorklistCard() + renderStaffClientsCard() + renderPasswordHelpCard() + renderBuilderSettingsCard();
+  var html = renderMyLicenseCard() + renderChecklistCard() + renderBusinessSettingsCard() + renderTeamCard() + renderLicensingCard() + renderBuilderWorklistCard() + renderStaffOrgPicker() + renderStaffClientsCard() + renderStaffDueCard() + renderPasswordHelpCard() + renderBuilderSettingsCard();
 
   var platformOnly = '';
   platformOnly += '<div class="card"><h2>Create a licensee organization</h2>' +
@@ -3392,6 +3420,315 @@ function bldRefreshStaffClient(msg){
 
 // Re-fetch analytics / the client list whenever we land on the admin view
 // fresh (e.g. after login), without re-fetching on every re-render.
+/* ---------- replies to dispute letters (upload, download, read-it-for-me, reminders) ---------- */
+var lr = { open: {}, staffDue: null, staffDueError: null, staffDueLoading: false, staffOrgId: null, staffOrgs: null, staffReplies: {} };
+var LR_LABELS = { deleted: "Deleted", updated: "Updated / corrected", verified: "Verified (no change)", unclear: "Unclear" };
+
+/* ---------- "I mailed it" dates (the 30-day clock and reminder emails count from here) ---------- */
+var lm = { edit: {} };
+function lmParse(d){
+  var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d || "");
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0) : null;
+}
+function lmToday(){
+  var t = new Date();
+  return t.getFullYear() + "-" + ("0" + (t.getMonth() + 1)).slice(-2) + "-" + ("0" + t.getDate()).slice(-2);
+}
+function lmDaysSince(d){
+  var t = lmParse(d);
+  if (!t) return 0;
+  return Math.max(0, Math.floor((Date.now() - t.getTime()) / 86400000));
+}
+function lmFmt(d){
+  var t = lmParse(d);
+  return t ? t.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
+}
+function lmRenderMailing(l){
+  if (String(l.id).indexOf("secondary-") === 0 || l.outcome_status) return "";
+  var all = (state.activeReport && state.activeReport.mailings) || {};
+  var m = all[l.id];
+  var h = '<div class="divider"></div><h4 style="margin:0 0 6px;">Mailing</h4>';
+  if (m && !lm.edit[l.id]){
+    var due = lmParse(m.mailed_on);
+    if (due) due.setDate(due.getDate() + 30);
+    return h + '<p style="margin:0 0 4px;">Mailed <strong>' + esc(lmFmt(m.mailed_on)) + '</strong>' +
+      (m.tracking_number ? ' · tracking ' + esc(m.tracking_number) : '') + '</p>' +
+      '<p class="muted" style="margin:0 0 6px;">A reply is normally due about 30 days after they receive it, so look for one from about ' +
+      esc(due ? due.toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "") + '. We will email you a reminder.</p>' +
+      '<button type="button" class="secondary" data-lm-change="' + esc(l.id) + '">Change date</button> ' +
+      '<button type="button" class="secondary" data-lm-clear="' + esc(l.id) + '">Not mailed after all</button>';
+  }
+  return h + '<p class="muted" style="margin:0 0 6px;">' + (m ? 'Change the mailing date or tracking number.' :
+      'Not marked as mailed yet. After you mail it, enter the date here. The app counts the 30 days from that date and emails you when a reply is due.') + '</p>' +
+    '<form class="lm-form row-wrap" data-letter="' + esc(l.id) + '">' +
+      '<input type="date" class="lm-date" max="' + lmToday() + '" value="' + esc(m ? m.mailed_on : lmToday()) + '" required style="min-width:150px;">' +
+      '<input type="text" class="lm-track" maxlength="40" placeholder="Certified mail tracking number (optional)" value="' + esc(m && m.tracking_number ? m.tracking_number : "") + '" style="flex:1;min-width:200px;">' +
+      '<button type="submit"' + (state.busy ? " disabled" : "") + '>' + (m ? "Save" : "I mailed it") + '</button>' +
+    '</form>';
+}
+function lmSave(form){
+  var id = form.getAttribute("data-letter");
+  var body = { mailed_on: form.querySelector(".lm-date").value };
+  var tr = form.querySelector(".lm-track").value.trim();
+  if (tr) body.tracking_number = tr;
+  if (!body.mailed_on){ setBanner("error", "Pick the date you mailed it."); return; }
+  clearBanner(); setBusy(true);
+  api("/letter-mailings/letters/" + id, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then(function(){ lm.edit[id] = false; return refreshActiveReport(); })
+    .then(function(){ setBusy(false); setBanner("ok", "Saved. We will email you when a reply is due."); })
+    .catch(function(e){ setBusy(false); setBanner("error", e.message); });
+}
+function lmClear(id){
+  clearBanner(); setBusy(true);
+  api("/letter-mailings/letters/" + id, { method: "DELETE" })
+    .then(function(){ lm.edit[id] = false; return refreshActiveReport(); })
+    .then(function(){ setBusy(false); })
+    .catch(function(e){ setBusy(false); setBanner("error", e.message); });
+}
+
+function lrDaysSince(iso){
+  if (!iso) return 0;
+  var t = Date.parse(/[zZ]$|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + "Z");
+  if (isNaN(t)) return 0;
+  return Math.max(0, Math.floor((Date.now() - t) / 86400000));
+}
+function lrSize(n){
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+  return Math.max(1, Math.round(n / 1024)) + " KB";
+}
+function lrWho(m, viewer){
+  if (viewer === "staff") return m.uploaded_by === "staff" ? "added by your team" : "added by the client";
+  return m.uploaded_by === "staff" ? "added by your credit specialist" : "added by you";
+}
+function lrFileRow(m, letterId, viewer){
+  var sug = "";
+  if (m.suggested_outcome){
+    var unclear = m.suggested_outcome === "unclear";
+    sug = '<div class="banner ' + (unclear ? "warn" : "ok") + '" style="margin:8px 0 0;"><strong>Suggestion: ' + esc(LR_LABELS[m.suggested_outcome] || m.suggested_outcome) + '.</strong> ' +
+      esc(m.suggestion_reason || "") + ' <span class="muted">This is only a suggestion. Read the reply yourself before you save anything.</span>' +
+      (unclear ? "" : ' <button type="button" class="link" data-lr-use="' + esc(letterId) + '|' + esc(m.suggested_outcome) + '">Use this outcome</button>') + '</div>';
+  }
+  return '<div class="lr-row" style="padding:8px 0;border-top:1px solid var(--border);">' +
+    '<div class="row-wrap" style="justify-content:space-between;">' +
+      '<div><strong>' + esc(m.filename) + '</strong><div class="muted">' + lrSize(m.size_bytes) + ' · ' + esc(fmtDate(m.created_at)) + ' · ' + lrWho(m, viewer) + (m.note ? ' · “' + esc(m.note) + '”' : '') + '</div></div>' +
+      '<div class="row-wrap">' +
+        '<button type="button" class="link" data-lr-dl="' + esc(m.id) + '|' + esc(m.filename) + '">Download</button>' +
+        '<button type="button" class="link" data-lr-read="' + esc(m.id) + '|' + esc(letterId) + '">Read it for me</button>' +
+        '<button type="button" class="link" data-lr-del="' + esc(m.id) + '|' + esc(letterId) + '">Remove</button>' +
+      '</div>' +
+    '</div>' + sug + '</div>';
+}
+function lrUploadForm(letterId){
+  return '<form class="lr-form row-wrap" data-letter="' + esc(letterId) + '" style="margin-top:8px;">' +
+    '<input type="file" class="lr-file" accept="application/pdf,image/jpeg,image/png" style="flex:1;min-width:200px;">' +
+    '<input type="text" class="lr-note" maxlength="300" placeholder="Note (optional), like the date it arrived" style="flex:1;min-width:160px;">' +
+    '<button type="submit" class="secondary"' + (state.busy ? " disabled" : "") + '>Add reply</button>' +
+  '</form><p class="muted" style="margin:6px 0 0;">PDF, JPG or PNG, up to 6 MB each. For a paper letter, take a clear photo of every page.</p>';
+}
+function lrRenderReplies(l, reportId){
+  if (String(l.id).indexOf("secondary-") === 0) return "";
+  var all = (state.activeReport && state.activeReport.replies) || {};
+  var list = all[l.id] || [];
+  return '<div class="divider"></div><h4 style="margin:0 0 6px;">Reply from the bureau or creditor</h4>' +
+    (list.length
+      ? list.map(function(m){ return lrFileRow(m, l.id, "client"); }).join("")
+      : '<p class="muted" style="margin:0 0 4px;">Nothing added yet. When the answer arrives, add a photo or PDF of it here.</p>') +
+    lrUploadForm(l.id);
+}
+
+function lrRefresh(letterId){
+  if (state.view === "admin"){
+    return Promise.all([
+      api("/letter-responses/letters/" + letterId).then(function(list){ lr.staffReplies[letterId] = list; }),
+      lrReloadDue()
+    ]);
+  }
+  return refreshActiveReport();
+}
+function lrDownload(id, filename){
+  fetch("/letter-responses/files/" + id, { headers: { "Authorization": "Bearer " + state.token } }).then(function(r){
+    if (!r.ok) throw new Error("Could not download that file.");
+    return r.blob();
+  }).then(function(blob){
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 4000);
+  }).catch(function(e){ setBanner("error", e.message); });
+}
+function lrUpload(form){
+  var f = form.querySelector(".lr-file").files[0];
+  if (!f){ setBanner("error", "Choose a file first."); return; }
+  if (f.size > 6 * 1024 * 1024){ setBanner("error", "That file is over 6 MB. Try a smaller photo or a PDF."); return; }
+  var fd = new FormData();
+  fd.append("file", f);
+  var note = form.querySelector(".lr-note").value.trim();
+  if (note) fd.append("note", note);
+  var letterId = form.getAttribute("data-letter");
+  clearBanner(); setBusy(true);
+  api("/letter-responses/letters/" + letterId, { method: "POST", body: fd }).then(function(){
+    return lrRefresh(letterId);
+  }).then(function(){
+    setBusy(false); setBanner("ok", "Reply added. Now record the outcome below the reply, or press “Read it for me” for a suggestion.");
+  }).catch(function(e){ setBusy(false); setBanner("error", e.message); });
+}
+function lrRead(id, letterId){
+  clearBanner(); setBusy(true);
+  api("/letter-responses/files/" + id + "/suggest", { method: "POST" }).then(function(){
+    return lrRefresh(letterId);
+  }).then(function(){
+    setBusy(false); setBanner("ok", "Done. This is only a suggestion. Please read the reply yourself before you save the outcome.");
+  }).catch(function(e){ setBusy(false); setBanner("error", e.message); });
+}
+function lrDelete(id, letterId){
+  if (!window.confirm("Remove this reply file? This cannot be undone.")) return;
+  clearBanner(); setBusy(true);
+  api("/letter-responses/files/" + id, { method: "DELETE" }).then(function(){
+    return lrRefresh(letterId);
+  }).then(function(){
+    setBusy(false); setBanner("ok", "Reply removed.");
+  }).catch(function(e){ setBusy(false); setBanner("error", e.message); });
+}
+
+/* staff: letters waiting for a reply */
+function lrReloadDue(){
+  // Refresh the list in place, without blanking it first.
+  return api("/letter-responses/due" + (lr.staffOrgId ? "?org_id=" + encodeURIComponent(lr.staffOrgId) : "")).then(function(x){
+    lr.staffDue = x; lr.staffDueError = null;
+  }).catch(function(){});
+}
+function lrLoadStaffDue(){
+  if (lr.staffDueLoading) return;
+  lr.staffDueLoading = true;
+  api("/letter-responses/due" + (lr.staffOrgId ? "?org_id=" + encodeURIComponent(lr.staffOrgId) : "")).then(function(x){
+    lr.staffDue = x; lr.staffDueError = null;
+  }).catch(function(e){
+    lr.staffDue = null; lr.staffDueError = e.message;
+  }).then(function(){ lr.staffDueLoading = false; render(); });
+}
+function lrOutcomeOptions(){
+  return '<option value="">Record outcome…</option><option value="deleted">Deleted</option><option value="updated">Updated / corrected</option>' +
+    '<option value="verified">Verified (no change)</option><option value="no_response">No response (45+ days)</option>';
+}
+function renderStaffOrgPicker(){
+  if (!lr.staffOrgs || lr.staffOrgs.length < 2) return "";
+  var opts = lr.staffOrgs.map(function(o){
+    return '<option value="' + esc(o.id) + '"' + (o.id === lr.staffOrgId ? " selected" : "") + '>' + esc(o.name) + ' (' + esc(o.slug) + ')</option>';
+  }).join("");
+  return '<div class="card"><h2>Which organization?</h2><p class="muted">You are logged in as the owner, so choose whose clients to show below.</p>' +
+    '<select id="lr_org_pick">' + opts + '</select></div>';
+}
+function renderStaffDueCard(){
+  var h = '<div class="card"><h2>Letters waiting for a reply</h2><p>Dispute letters with no outcome recorded after 30 days. Open one to add the reply the client received, or to record the result.</p>';
+  if (lr.staffDueError){
+    h += '<p class="muted">' + esc(lr.staffDueError) + '</p>';
+  } else if (!lr.staffDue){
+    h += '<div class="empty">Loading…</div>';
+  } else if (!lr.staffDue.length){
+    h += '<div class="empty">Nothing is past 30 days without an outcome. Nothing to chase.</div>';
+  } else {
+    h += lr.staffDue.map(function(x){
+      var open = !!lr.open[x.letter_id];
+      var panel = "";
+      if (open){
+        var list = lr.staffReplies[x.letter_id];
+        panel = '<div style="margin-top:10px;">' +
+          (list === undefined ? '<div class="muted">Loading…</div>'
+            : list.length ? list.map(function(m){ return lrFileRow(m, x.letter_id, "staff"); }).join("")
+            : '<p class="muted" style="margin:0 0 4px;">No reply file has been added yet.</p>') +
+          lrUploadForm(x.letter_id) +
+          '<div class="divider"></div>' +
+          '<form class="lr-staff-outcome row-wrap" data-letter="' + esc(x.letter_id) + '">' +
+            '<select class="lr-outcome-status">' + lrOutcomeOptions() + '</select>' +
+            '<input type="text" class="lr-outcome-notes" placeholder="Notes (optional)" style="flex:1;min-width:160px;">' +
+            '<button type="submit" class="secondary"' + (state.busy ? " disabled" : "") + '>Save outcome</button>' +
+          '</form></div>';
+      }
+      return '<div class="violation">' +
+        '<div class="top row-wrap" style="justify-content:space-between;">' +
+          '<div><strong>' + esc(x.client_name) + '</strong><div class="muted">' + esc(x.letter_type) + ' to ' + esc(x.recipient) + ' · day ' + x.days_waiting + '</div></div>' +
+          '<div class="row-wrap">' +
+            '<span class="badge ' + (x.level === "overdue" ? "high" : "medium") + '">' + (x.level === "overdue" ? "45+ days" : "30+ days") + '</span>' +
+            (x.replies ? '<span class="badge paid">' + x.replies + ' reply file' + (x.replies === 1 ? "" : "s") + '</span>' : '<span class="badge unpaid">no reply added</span>') +
+            '<button type="button" class="secondary" data-lr-open="' + esc(x.letter_id) + '">' + (open ? "Close" : "Open") + '</button>' +
+          '</div>' +
+        '</div>' + panel + '</div>';
+    }).join("");
+  }
+  return h + '</div>';
+}
+
+function lrAfterRender(app){
+  app.querySelectorAll("[data-lr-dl]").forEach(function(b){
+    b.addEventListener("click", function(){ var p = b.getAttribute("data-lr-dl").split("|"); lrDownload(p[0], p.slice(1).join("|")); });
+  });
+  app.querySelectorAll("[data-lr-read]").forEach(function(b){
+    b.addEventListener("click", function(){ var p = b.getAttribute("data-lr-read").split("|"); lrRead(p[0], p[1]); });
+  });
+  app.querySelectorAll("[data-lr-del]").forEach(function(b){
+    b.addEventListener("click", function(){ var p = b.getAttribute("data-lr-del").split("|"); lrDelete(p[0], p[1]); });
+  });
+  app.querySelectorAll("[data-lr-use]").forEach(function(b){
+    b.addEventListener("click", function(){
+      var p = b.getAttribute("data-lr-use").split("|");
+      var sel = app.querySelector('.outcome-form[data-letter$="|' + p[0] + '"] .outcome-status') ||
+                app.querySelector('.lr-staff-outcome[data-letter="' + p[0] + '"] .lr-outcome-status');
+      if (sel){ sel.value = p[1]; sel.focus(); b.textContent = "Chosen. Now press Save outcome."; b.disabled = true; }
+    });
+  });
+  app.querySelectorAll(".lr-form").forEach(function(f){
+    f.addEventListener("submit", function(e){ e.preventDefault(); lrUpload(f); });
+  });
+  app.querySelectorAll(".lm-form").forEach(function(f){
+    f.addEventListener("submit", function(e){ e.preventDefault(); lmSave(f); });
+  });
+  app.querySelectorAll("[data-lm-change]").forEach(function(b){
+    b.addEventListener("click", function(){ lm.edit[b.getAttribute("data-lm-change")] = true; render(); });
+  });
+  app.querySelectorAll("[data-lm-clear]").forEach(function(b){
+    b.addEventListener("click", function(){ lmClear(b.getAttribute("data-lm-clear")); });
+  });
+  app.querySelectorAll("[data-lr-open]").forEach(function(b){
+    b.addEventListener("click", function(){
+      var id = b.getAttribute("data-lr-open");
+      lr.open[id] = !lr.open[id];
+      if (lr.open[id] && lr.staffReplies[id] === undefined){
+        api("/letter-responses/letters/" + id).then(function(list){ lr.staffReplies[id] = list; render(); }).catch(function(e){ lr.staffReplies[id] = []; setBanner("error", e.message); });
+      }
+      render();
+    });
+  });
+  app.querySelectorAll(".lr-staff-outcome").forEach(function(f){
+    f.addEventListener("submit", function(e){
+      e.preventDefault();
+      var id = f.getAttribute("data-letter");
+      var status = f.querySelector(".lr-outcome-status").value;
+      var notes = f.querySelector(".lr-outcome-notes").value;
+      if (!status){ setBanner("error", "Pick an outcome first."); return; }
+      clearBanner(); setBusy(true);
+      api("/letter-responses/letters/" + id + "/staff-outcome", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ outcome_status: status, outcome_notes: notes || null }),
+      }).then(function(){
+        lr.open[id] = false;
+        return lrReloadDue();
+      }).then(function(){
+        setBusy(false); setBanner("ok", "Outcome saved.");
+      }).catch(function(err){ setBusy(false); setBanner("error", err.message); });
+    });
+  });
+  var pick = document.getElementById("lr_org_pick");
+  if (pick){
+    pick.addEventListener("change", function(){
+      lr.staffOrgId = pick.value;
+      staffClients = null; staffClientsError = null; staffSelectedClientId = null; staffSelectedClientReports = null;
+      lr.staffDue = null; lr.staffDueError = null; lr.open = {}; lr.staffReplies = {};
+      render();
+    });
+  }
+}
+
 var _origRender = render;
 render = function(){
   _origRender();
@@ -3403,6 +3740,9 @@ render = function(){
   }
   if (state.view === "admin" && !staffClients && !staffClientsError){
     loadStaffClients();
+  }
+  if (state.view === "admin" && !lr.staffDue && !lr.staffDueError && !lr.staffDueLoading){
+    lrLoadStaffDue();
   }
   if (state.view === "admin" && !adminOffers && !adminOffersError){
     loadAdminOffers();
