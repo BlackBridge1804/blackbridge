@@ -3,7 +3,7 @@ Remove a client.
 
 What "remove" does:
   * Deletes the client's personal data: reports, parsed accounts, findings,
-    letters, mailing address, and saved identity-theft case details.
+    letters, uploaded replies to letters, mailing address, and saved identity-theft case details.
   * Frees the email address, so the same person can sign up again later.
   * Signs the client out for good (the login can never work again).
 
@@ -86,6 +86,7 @@ def remove_client(
     # Imported here so this module works even if a related module is missing.
     from .authorizations import ClientAuthorization
     from .idtheft import IdTheftAttestation, IdTheftCase
+    from .letter_responses import LetterResponse
     from .profile import ClientProfile
 
     report_ids = [r.id for r in db.query(models.Report.id).filter(models.Report.client_id == client.id).all()]
@@ -119,6 +120,14 @@ def remove_client(
     if report_ids:
         db.query(models.Report).filter(models.Report.id.in_(report_ids)).delete(synchronize_session=False)
     db.query(ClientProfile).filter(ClientProfile.client_id == client.id).delete(synchronize_session=False)
+    # Replies the client (or staff) uploaded to their dispute letters are personal data too.
+    db.query(LetterResponse).filter(LetterResponse.client_id == client.id).delete(synchronize_session=False)
+    # Mailing dates and reminder records for their letters go too.
+    from .letter_mailings import LetterMailing, LetterReminder
+    _mail_letter_ids = [lid for (lid,) in db.query(LetterMailing.letter_id).filter(LetterMailing.client_id == client.id).all()]
+    if _mail_letter_ids:
+        db.query(LetterReminder).filter(LetterReminder.letter_id.in_(_mail_letter_ids)).delete(synchronize_session=False)
+    db.query(LetterMailing).filter(LetterMailing.client_id == client.id).delete(synchronize_session=False)
 
     # Any active CFPB authorization ends now.
     now = datetime.utcnow()
